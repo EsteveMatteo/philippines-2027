@@ -135,9 +135,13 @@ function journeyStops(items){
  for(const i of items.filter(i=>active(i)&&['hotel','cruise'].includes(i.kind))){
   const place=PLACES[i.location];
   if(i.kind==='hotel'&&stops.some(s=>s.name===i.location&&s.date>=i.start.slice(0,10)&&s.date<=i.end.slice(0,10)))continue;
-  stops.push({name:i.kind==='cruise'?'Coron → El Nido':i.location,start:i.start,end:i.end,date:i.start.slice(0,10),lat:i.lat??place?.lat,lng:i.lng??place?.lng,detail:i.kind==='cruise'?'Croisière · 3 jours / 2 nuits':i.title,kind:i.kind});
+  // A nominal hotel check-in can precede the flight's actual arrival.
+  // Keep the reservation time, but put the destination after its nearby airport.
+  const arrival=i.kind==='hotel'&&place?stops.filter(s=>s.kind==='arrival'&&s.date===i.start.slice(0,10)&&Math.abs(s.lat-place.lat)<1&&Math.abs(s.lng-place.lng)<1).sort((a,b)=>b.start.localeCompare(a.start))[0]:null;
+  const sortAt=arrival&&arrival.start>i.start?arrival.start+'~':i.start;
+  stops.push({name:i.kind==='cruise'?'Coron → El Nido':i.location,start:i.start,end:i.end,date:i.start.slice(0,10),lat:i.lat??place?.lat,lng:i.lng??place?.lng,detail:i.kind==='cruise'?'Croisière · 3 jours / 2 nuits':i.title,kind:i.kind,sortAt});
  }
- return stops.sort((a,b)=>a.start.localeCompare(b.start));
+ return stops.sort((a,b)=>(a.sortAt||a.start).localeCompare(b.sortAt||b.start));
 }
 
 const xml=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -294,7 +298,7 @@ function render(){
 function header(title,desc,buttons=''){return `<div class="content-header"><div><p class="eyebrow">PHILIPPINES · 2027</p><h1>${esc(title)}</h1>${desc?`<p class="lead">${esc(desc)}</p>`:''}</div>${buttons?`<div class="actions">${buttons}</div>`:''}</div>`;}
 function warningBanner(){const n=audit(items).filter(a=>a.level!=='info').length;return n?`<div class="warning-banner">${icon('alert')}<p><strong>${n} points à vérifier.</strong> Le programme se recalcule à chaque modification. <button class="text-button" data-action="audit">Voir la cohérence du voyage</button></p></div>`:'';}
 function renderOverview(){
- const alerts=audit(items);const tasks=all('task');const done=tasks.filter(i=>i.done).length;const st=all('hotel');const fs=all('flight');const route=journeyStops(items).map(i=>[stamp(i.start)+(i.end?.slice(0,10)!==i.date?' – '+stamp(i.end):''),i.name,i.kind==='stopover'?'✧':i.kind==='cruise'?'⛵':'☾',i.detail,i.date]);
+ const alerts=audit(items);const tasks=all('task');const done=tasks.filter(i=>i.done).length;const st=all('hotel');const fs=all('flight');const route=journeyStops(items).map(i=>[stamp(i.start)+(i.end?.slice(0,10)!==i.date?' – '+stamp(i.end):''),i.name,i.kind==='stopover'?'✧':i.kind==='cruise'?'⛵':i.kind==='arrival'?'✈':'☾',i.detail,i.date]);
  return `${header('Philippines 2027','')}<section class="hero"><div class="hero-top"><p class="eyebrow">PHILIPPINES · 16—31 JANVIER 2027</p><span class="hero-tag">DORIAN · LÉO · MAXIME · MATTÉO</span></div><h1>Philippines<br><em>16–31 janvier 2027</em></h1><div class="hero-bottom"><p>Hong Kong · Philippines · Singapour<br>Retour à Barcelone le 1er février</p><button class="secondary" data-view="itinerary">Explorer l’itinéraire</button></div><span class="hero-credit">Photographie · Unsplash</span></section>
  <section class="quick-stats" aria-label="Le voyage en chiffres">${[[fs.length,'vols prévus','flight'],[st.length,'hébergements','hotel'],[all('cruise').reduce((n,i)=>n+Math.max(0,Math.round((Date.parse(i.end.slice(0,10))-Date.parse(i.start.slice(0,10)))/86400000)),0),'nuits en mer','cruise'],[tasks.length-done,'choses à préparer','task']].map(([n,l,ic])=>`<div class="stat"><div class="stat-icon">${icon(ic)}</div><div><strong>${n}</strong><br><span>${l}</span></div></div>`).join('')}</section>
  <div class="overview-columns"><section><div class="section-head"><h2>Étapes du voyage</h2><button class="text-button" data-view="map">Ouvrir la carte</button></div><div class="route-stops">${route.map(([date,loc,ic,sub,d],j)=>`<button class="route-card ${j===1?'featured':''}" data-day="${d}"><span class="stop-date">${date}</span><span class="stop-icon">${ic}</span><b>${loc}</b><small>${sub}</small></button>`).join('')}</div></section><section><div class="section-head"><h2>À vérifier</h2><span class="alert-count">${alerts.filter(a=>a.level!=='info').length} points</span></div><div class="panel">${alerts.filter(a=>a.level!=='info').slice(0,3).map(a=>`<div class="alert-card"><div class="alert-title"><span class="alert-mark">!</span>${esc(a.title)}</div><p>${esc(a.text)}</p>${a.itemId?`<button class="text-button" data-edit="${esc(a.itemId)}">Vérifier la fiche</button>`:''}</div>`).join('')||'<p class="muted">Aucun conflit détecté dans le programme.</p>'}<button class="text-button spaced" data-action="audit">Tous les points de cohérence</button></div></section></div>
