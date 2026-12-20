@@ -12,7 +12,9 @@
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 .warning-banner>svg,.audit-entry>svg{width:20px;height:20px;flex-shrink:0;margin-top:3px}.top-actions select{width:auto}.map-canvas .empty-state{height:100%;display:flex;flex-direction:column;justify-content:center}.hero-credit{max-width:180px;text-align:right}.form-error:empty{display:none}
 
-.loading-screen{min-height:100vh;display:grid;place-items:center;padding:24px}.loading-screen .panel{max-width:520px;width:100%}.map-canvas{position:relative;height:auto!important;min-height:300px;overflow:hidden;background:#e2eff0}.map-canvas svg{display:block;width:100%;height:auto}.map-controls{position:absolute;z-index:2;display:flex;gap:6px;top:12px;left:12px}.map-controls button{border:1px solid #c7d7d1;border-radius:7px;background:white;color:#193f44;font-size:23px;width:38px;height:38px}.map-grid path{stroke:#b8d2d3;stroke-width:.6}.map-grid text{font:12px system-ui;fill:#6c8a8b}.map-number{font:bold 12px system-ui;fill:white;text-anchor:middle;pointer-events:none}.map-caption{padding:9px 14px;margin:0;font-size:12px;color:#577674}.map-canvas a:focus-visible circle{stroke:#dd9449;stroke-width:6}.hero h1{font-size:clamp(34px,4vw,60px)}.hero h1 em{font-size:.77em}.page-footer{justify-content:flex-end}
+.loading-screen{min-height:100vh;display:grid;place-items:center;padding:24px}.loading-screen .panel{max-width:520px;width:100%}.map-canvas{position:relative;height:auto!important;min-height:300px;overflow:hidden;background:#e2eff0}.map-canvas>svg,.map-stage>svg{display:block;width:100%;height:auto}.map-controls{position:absolute;z-index:2;display:flex;gap:6px;top:12px;left:12px}.map-controls button{border:1px solid #c7d7d1;border-radius:7px;background:white;color:#193f44;font-size:23px;width:38px;height:38px}.map-grid path{stroke:#b8d2d3;stroke-width:.6}.map-grid text{font:12px system-ui;fill:#6c8a8b}.map-number{font:bold 12px system-ui;fill:white;text-anchor:middle;pointer-events:none}.map-caption{padding:9px 14px;margin:0;font-size:12px;color:#577674}.map-canvas a:focus-visible circle{stroke:#dd9449;stroke-width:6}.hero h1{font-size:clamp(34px,4vw,60px)}.hero h1 em{font-size:.77em}.page-footer{justify-content:flex-end}
+
+.map-modebar{background:#fff;border-bottom:1px solid var(--line);padding:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.map-modebar .tabs{margin:0}.map-modebar button[aria-pressed="true"]{background:#164d50;color:white}.map-status{font-size:12px;color:var(--muted)}.map-stage{position:relative;min-height:300px;overflow:hidden}.map-stage.map-detailed{height:560px;min-height:420px;z-index:0}.map-stage .leaflet-control-attribution{font-size:11px;max-width:100%}.map-stage .leaflet-control a{color:#193f44}.map-stage .leaflet-tooltip{font:13px system-ui}.map-stage>svg a{cursor:pointer}@media(max-width:640px){.map-stage.map-detailed{height:440px}.map-modebar{padding:10px}.map-modebar .tabs button{font-size:12px}}
 </style>
 
 </head>
@@ -190,6 +192,83 @@ function createTravelMap(container,stops,legs,world=false){
  return {setView:([lat,lng])=>{bounds=[lng-2,lat-1.6,lng+2,lat+1.6];draw();},remove:()=>container.removeEventListener('click',click)};
 }
 
+
+let leafletReady;
+function loadLeaflet(){
+ if(leafletReady)return leafletReady;
+ leafletReady=new Promise((resolve,reject)=>{
+  let scriptReady=false,styleReady=false,finished=false;
+  const timer=setTimeout(()=>done(new Error('Chargement trop long')),8000);
+  const done=error=>{if(finished)return;if(error){finished=true;clearTimeout(timer);reject(error);}else if(scriptReady&&styleReady){finished=true;clearTimeout(timer);resolve(window.L);}};
+  const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+  css.onload=()=>{styleReady=true;done();};css.onerror=()=>done(new Error('Styles indisponibles'));
+  const script=document.createElement('script');script.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+  script.onload=()=>{scriptReady=!!window.L;done(scriptReady?null:new Error('Carte indisponible'));};script.onerror=()=>done(new Error('Bibliothèque indisponible'));
+  document.head.append(css,script);
+ }).catch(error=>{leafletReady=null;throw error;});
+ return leafletReady;
+}
+
+function mapNeedsFallback(loaded,failed,timedOut=false){
+ return (timedOut&&loaded===0)||(failed>=3&&loaded===0)||(failed>=3&&failed>loaded);
+}
+
+function createDetailedTravelMap(container,stops,legs,world=false){
+ container.innerHTML='<div class="map-modebar"><div class="tabs"><button type="button" data-map-mode="detailed" aria-pressed="true">Carte détaillée</button><button type="button" data-map-mode="simple" aria-pressed="false">Carte simplifiée</button></div><span class="map-status" role="status">Chargement du fond géographique…</span></div><div class="map-stage"></div>';
+ const stage=container.querySelector('.map-stage'),status=container.querySelector('.map-status');
+ let current=null,disposed=false,generation=0,timer,focus=null,mode='detailed';
+ const reset=()=>{clearTimeout(timer);current?.remove();current=null;stage.className='map-stage';stage.replaceChildren();};
+ const buttons=()=>container.querySelectorAll('[data-map-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mapMode===mode)));
+ const simple=reason=>{
+  if(disposed)return;
+  generation++;reset();mode='simple';buttons();status.textContent=reason||'Carte simplifiée · sans fond externe';
+  current=createTravelMap(stage,stops,legs,world);if(focus)current.setView(focus);
+ };
+ const detailed=async()=>{
+  if(disposed)return;
+  const attempt=++generation;reset();mode='detailed';buttons();status.textContent='Chargement du fond géographique…';
+  try{
+   const L=await loadLeaflet();if(disposed||generation!==attempt)return;
+   stage.classList.add('map-detailed');
+   const map=L.map(stage,{scrollWheelZoom:false});current=map;
+   const points=stops.map(p=>[p.lat,p.lng]);
+   if(points.length)map.fitBounds(points,{padding:[35,35],maxZoom:7});else map.setView([11.2,121.5],5);
+   if(focus)map.setView(focus,11);
+   for(const [a,b] of legs)L.polyline([[a.lat,a.lng],[b.lat,b.lng]],{color:'#477e65',weight:2.5,dashArray:'7 5'}).addTo(map);
+   stops.forEach((p,j)=>{
+    const marker=L.circleMarker([p.lat,p.lng],{radius:8,color:'#fff',weight:3,fillColor:'#195950',fillOpacity:1}).addTo(map);
+    const label=document.createElement('span');label.textContent=(j+1)+'. '+p.name;marker.bindTooltip(label,{direction:'top'});
+    marker.on('click',()=>container.dispatchEvent(new CustomEvent('map-place-selected',{bubbles:true,detail:p.key})));
+   });
+   let loaded=0,failed=0;
+   const relevant=()=>!disposed&&generation===attempt;
+   const unavailable=()=>{if(relevant())simple('Fond indisponible · carte simplifiée de secours');};
+   // The tile provider requires an accurate Referer. Override the page's private-link policy
+   // for these public basemap images only; URL fragments are never sent as Referer.
+   const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin',
+    attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>'
+   });
+   tiles.on('loading',()=>{
+    loaded=0;failed=0;clearTimeout(timer);
+    timer=setTimeout(()=>{if(relevant()&&mapNeedsFallback(loaded,failed,true))unavailable();},10000);
+   });
+   tiles.on('tileload',()=>{if(!relevant())return;loaded++;status.textContent='Carte détaillée · OpenStreetMap';});
+   tiles.on('tileerror',()=>{if(!relevant())return;failed++;if(mapNeedsFallback(loaded,failed))unavailable();});
+   tiles.on('load',()=>{clearTimeout(timer);if(relevant()&&mapNeedsFallback(loaded,failed))unavailable();});
+   tiles.addTo(map);
+  }catch{if(!disposed&&generation===attempt)simple('Carte détaillée indisponible · carte simplifiée de secours');}
+ };
+ const click=e=>{const b=e.target.closest('[data-map-mode]');if(!b)return;if(b.dataset.mapMode==='simple')simple();else detailed();};
+ const offline=()=>{if(mode==='detailed')simple('Hors connexion · carte simplifiée de secours');};
+ container.addEventListener('click',click);window.addEventListener('offline',offline);
+ if(navigator.onLine===false)simple('Hors connexion · carte simplifiée de secours');else detailed();
+ return {
+  setView:coordinates=>{focus=coordinates;if(mode==='detailed')current?.setView(coordinates,11);else current?.setView(coordinates);},
+  remove:()=>{disposed=true;generation++;reset();container.removeEventListener('click',click);window.removeEventListener('offline',offline);}
+ };
+}
+
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const b64=bytes=>{const array=new Uint8Array(bytes);let str='';for(let i=0;i<array.length;i+=32768)str+=String.fromCharCode(...array.subarray(i,i+32768));return btoa(str);};
 const unb64=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0));
@@ -325,7 +404,7 @@ function mapStops(){
 function initMap(){
  const stops=mapStops();$('#map-stops').innerHTML=stops.map((p,j)=>`<button class="map-stop" data-map-place="${esc(p.key)}"><b>${j+1}. ${esc(p.name)}</b><small>${journeyStops(items).filter(i=>i.name===p.name).map(i=>stamp(i.start)).join(' · ')||'Correspondance'}</small></button>`).join('');
  const legs=items.filter(i=>active(i)&&['flight','transfer','cruise'].includes(i.kind)&&!i.parking).map(i=>[PLACES[i.fromCode],PLACES[i.toCode]]).filter(pair=>pair.every(Boolean)).filter(pair=>mapWorld||pair.every(p=>p.lat<27&&p.lat>-1&&p.lng>100&&p.lng<130));
- mapInstance=createTravelMap($('#travel-map'),stops,legs,mapWorld);
+ mapInstance=createDetailedTravelMap($('#travel-map'),stops,legs,mapWorld);
 }
 function focusMapPlace(placeKey){
  const p=mapStops().find(p=>p.key===placeKey);if(!p)return;
@@ -459,6 +538,7 @@ document.addEventListener('click',async e=>{
  if(action==='archive-item'){try{await save({...editing,archived:true});$('#editor').close();render();toast('Fiche archivée. Vous pouvez la restaurer dans Le groupe.');}catch(e){$('#edit-error').textContent=e.message;}}
  if(action==='reload-edit'){const current=get(editing.id);if(current){editing=structuredClone(current);editorRevision=current._revision;renderEditor();}}
 });
+document.addEventListener('map-place-selected',e=>focusMapPlace(e.detail));
 document.addEventListener('change',async e=>{
  const el=e.target;if(el.dataset.task)await toggle(el.dataset.task,'done');
  if(el.dataset.selectActivity)await toggle(el.dataset.selectActivity,'selected');
